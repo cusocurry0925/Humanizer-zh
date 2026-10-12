@@ -1,15 +1,20 @@
 name: Sync upstream
 
-# 每周一 10:17（北京时间）检查 op7418/Humanizer-zh 是否有更新。
-# 有更新时：合并到新分支，同步 skills/humanizer-zh/SKILL.md，并开一个 PR 等你确认，不会直接改 main。
+# 每天 10:17（北京时间）检查 op7418/Humanizer-zh 是否有更新。
+# 有更新时：合并到 main，同步 skills/humanizer-zh/SKILL.md，并把 .claude-plugin/plugin.json 的
+# version 补丁号 +1，这样开启自动更新的 Claude Code 用户会收到新版本。
+# 合并冲突时任务失败（GitHub 会发邮件通知），main 不会被改动。
 on:
   schedule:
-    - cron: "17 2 * * 1"
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
-  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
 
 jobs:
   sync:
@@ -17,11 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
-      - name: Merge upstream and open PR
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Merge upstream, bump version, push
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -35,18 +39,20 @@ jobs:
             exit 0
           fi
 
-          BR="sync/upstream-$(date +%Y%m%d)"
-          git checkout -b "$BR"
-          git merge upstream/main -m "Merge upstream op7418/Humanizer-zh"
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          git merge upstream/main --no-edit -m "Merge upstream op7418/Humanizer-zh@${UPSTREAM_SHA}"
 
           # 插件读取的是 skills/ 目录下的副本，保持与根目录 SKILL.md 一致
           mkdir -p skills/humanizer-zh
           cp SKILL.md skills/humanizer-zh/SKILL.md
-          git add -A
-          git diff --cached --quiet || git commit -m "Sync skills/humanizer-zh/SKILL.md from upstream"
 
-          git push origin "$BR"
-          gh pr create \
-            --base main --head "$BR" \
-            --title "同步上游 op7418/Humanizer-zh ($(date +%Y-%m-%d))" \
-            --body "自动合并上游最新提交，并同步 skills/humanizer-zh/SKILL.md。请先查看 Files changed 再合并。"
+          # 版本号补丁位 +1（1.0.3 -> 1.0.4）
+          OLD=$(jq -r '.version' .claude-plugin/plugin.json)
+          NEW=$(echo "$OLD" | awk -F. '{printf "%d.%d.%d", $1, $2, $3 + 1}')
+          jq --arg v "$NEW" '.version = $v' .claude-plugin/plugin.json > plugin.json.tmp
+          mv plugin.json.tmp .claude-plugin/plugin.json
+
+          git add -A
+          git commit -m "Release ${NEW}: sync upstream op7418/Humanizer-zh@${UPSTREAM_SHA}"
+          git push origin HEAD:main
+          echo "Released ${NEW} (${OLD} -> ${NEW})" >> "$GITHUB_STEP_SUMMARY"
